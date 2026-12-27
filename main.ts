@@ -19,10 +19,13 @@
 //     smaller one for roughly equal hourly risk per position. The 24%
 //     cap stays under the harness's 25% per-symbol weight cap.
 //   - Exit is the mirror channel: a position over 8% of equity is sold in
-//     full when its close breaks the prior 10-hour low, or falls 3% below
+//     full when its close breaks the prior 10-hour low, or falls 2.5% below
 //     its highest close since entry (trailing stop for the fast rollover
-//     the 10-hour low would catch late). After an exit the symbol sits out
-//     4 bars, so a whipsaw around the channel edge cannot churn fees.
+//     the 10-hour low would catch late; 2.5% chosen over 3% after a dev
+//     sensitivity sweep: 1.5-2.5% formed a plateau ~$15-20 better than 3%
+//     with lower drawdown, and 2.5% is its conservative end). After an
+//     exit the symbol sits out 4 bars, so a whipsaw around the channel
+//     edge cannot churn fees.
 //   - At most four breakout positions at once; the token starter stakes in
 //     the other symbols are left alone (they are under the 8% "active"
 //     line, so neither the exit channel nor the stop touches them).
@@ -44,7 +47,7 @@ const BASE_WEIGHT = 0.22;
 const MAX_WEIGHT = 0.24;
 const ACTIVE_WEIGHT = 0.08;
 const MAX_BREAKOUTS = 4;
-const TRAIL_STOP_PCT = 0.03;
+const TRAIL_STOP_PCT = 0.025;
 const TIME_STOP_BARS = 24;
 const COOLDOWN_BARS = 4;
 const MAX_SLIPPAGE_BPS = 2500;
@@ -69,7 +72,9 @@ function hourlyVol(xs: number[], window: number): number {
   const mean = rets.reduce((a, x) => a + x, 0) / rets.length;
   const variance = rets.reduce((a, x) => a + (x - mean) ** 2, 0) / rets.length;
   const sd = Math.sqrt(variance);
-  return sd > 0 ? sd : VOL_REFERENCE;
+  // A non-finite sd (corrupt close slipping past the >0 guard) must not
+  // poison position sizing; fall back to the reference vol.
+  return Number.isFinite(sd) && sd > 0 ? sd : VOL_REFERENCE;
 }
 
 function recordBars(state: BarsState, batch: Batch): void {
@@ -117,7 +122,10 @@ await runBars({
     );
     const equityUsd = Number(state.equity) / 1e6;
     let cashUsd = Number(state.cash) / 1e6;
-    if (equityUsd <= 0) return [];
+    // NaN fails every <= comparison, so check finiteness explicitly: a NaN
+    // equity would otherwise reach BigInt(Math.floor(NaN)) in buy() and
+    // throw, killing the bot for the rest of the window.
+    if (!Number.isFinite(equityUsd) || !Number.isFinite(cashUsd) || equityUsd <= 0) return [];
 
     const orders: OrderInput[] = [];
     const buy = (symbol: string, usd: number): boolean => {
